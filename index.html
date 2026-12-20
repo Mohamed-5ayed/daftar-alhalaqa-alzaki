@@ -256,6 +256,10 @@ table.sheet-table{width:100%;border-collapse:collapse;font-size:13px}
 .sheet-table td{border:1px solid #c9bfa4;padding:8px 7px;vertical-align:top;line-height:1.65;font-weight:600}
 .sheet-table tr:nth-child(even) td{background:#faf5e7}
 .sheet-table .c{text-align:center}
+.sheet-table tr.day-row td{background:var(--green-50);color:var(--green-950);font-weight:900;font-size:1.05em}
+.sheet-table .st{display:block;font-size:.92em;font-weight:700}
+.sheet-table .st-ok{color:var(--ok)} .sheet-table .st-warn{color:var(--amber)} .sheet-table .st-bad{color:var(--red)}
+.sheet-unrecorded{margin-top:12px;font-size:13px;font-weight:700;color:#43534a;line-height:1.8}
 .sheet-foot{margin-top:16px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:13.5px;font-weight:800;color:#43534a}
 @media(max-width:640px){
   .sheet{padding:16px 10px}
@@ -270,6 +274,8 @@ table.sheet-table{width:100%;border-collapse:collapse;font-size:13px}
   .wrap{max-width:none;padding:0}
   .sheet{box-shadow:none;border:none;border-radius:0;padding:0}
   table.sheet-table{font-size:11.5px}
+  .sheet-table thead{display:table-header-group}
+  .sheet-table tr{break-inside:avoid;page-break-inside:avoid}
 }
 
 /* ---------- misc screens ---------- */
@@ -341,7 +347,7 @@ table.sheet-table{width:100%;border-collapse:collapse;font-size:13px}
    استعداداً لتوسّع «المعسكر الصيفي» دون إعادة بناء.
    ============================================================ */
 
-var STAGES = ["حضانة","ابتدائي","إعدادي","ثانوي","جامعة"];
+var STAGES = ["حضانة","ابتدائي","إعدادي","ثانوي","جامعة","كبار"];
 /* أيام الأسبوع بترتيبها في مصر (السبت أولاً) — القيمة هي رقم اليوم في JavaScript */
 var WEEK_DAYS = [
   {value:6,label:"السبت"},{value:0,label:"الأحد"},{value:1,label:"الاثنين"},
@@ -490,7 +496,7 @@ var Repository={
 
 /* ---------------- الحالة ---------------- */
 var state={ sheikh:null, groups:[], students:[], sessions:[], seq:0 };
-var view={ name:"groups", groupId:null, studentId:null, search:"", stage:"الكل", printGroupId:null, printDate:todayStr() };
+var view={ name:"groups", groupId:null, studentId:null, search:"", stage:"الكل", printGroupId:null };
 
 function baseRecord(circleId){
   return {
@@ -1008,7 +1014,7 @@ function viewSession(){
     '<span class="chip">'+esc(g?g.name:"")+'</span>'+statusChip(last)+'</div></div>'+
     '<button class="btn btn-ghost btn-sm" id="editStudent">تعديل بيانات الطالب</button></div>'+
     '<div class="kv">'+
-      '<div><span>هاتف ولي الأمر</span><b dir="ltr" style="unicode-bidi:embed">'+esc(s.guardian_phone||"—")+'</b></div>'+
+      '<div><span>رقم الهاتف / هاتف ولي الأمر</span><b dir="ltr" style="unicode-bidi:embed">'+esc(s.guardian_phone||"—")+'</b></div>'+
       '<div><span>العنوان</span><b>'+esc(s.address||"—")+'</b></div>'+
       '<div><span>آخر تسميع</span><b>'+(last?fmtDateShort(last.session_date):"لا يوجد بعد")+'</b></div>'+
       '<div><span>عدد الجلسات</span><b>'+sessionsOf(s.student_id).length+'</b></div>'+
@@ -1124,6 +1130,15 @@ function bindSession(){
 }
 
 /* ---------------- شيت الطباعة A4 ---------------- */
+/* الشيت سجل كامل: كل جلسات المجموعة من أول يوم لآخر يوم، يوماً بيوم */
+function trackCellHTML(tr){
+  if(!tr || !formatAssignment(tr)) return "—";
+  var st=STATUS[tr.status]||STATUS.missed;
+  var extra=(tr.errors||0)>0 ? " ("+tr.errors+" خطأ)" : "";
+  return esc(formatAssignment(tr))+
+    '<span class="st st-'+st.cls+'">'+st.label+extra+'</span>'+
+    (tr.note?'<span class="st">'+esc(tr.note)+'</span>':"");
+}
 function viewPrint(){
   if(!view.printGroupId || !groupById(view.printGroupId)){
     view.printGroupId=state.groups.length?state.groups[0].circle_id:null;
@@ -1131,53 +1146,77 @@ function viewPrint(){
   var g=groupById(view.printGroupId);
   var html='';
   html+='<div class="section-head no-print"><h2>شيت الطباعة A4</h2>'+
-    '<p class="sub">للطباعة أو PDF: «طباعة» من قائمة المتصفح.</p></div>';
+    '<p class="sub">حفظ كل الأيام من أول يوم لآخر يوم — للطباعة أو PDF من قائمة المتصفح.</p></div>';
   html+='<div class="toolbar no-print">'+
     '<div class="field" style="flex:1;min-width:190px"><label for="printGroup">المجموعة</label><select id="printGroup">'+
       state.groups.map(function(gr){
         return '<option value="'+gr.circle_id+'"'+(gr.circle_id===view.printGroupId?" selected":"")+'>'+esc(gr.name)+'</option>';
       }).join("")+'</select></div>'+
-    '<div class="field" style="min-width:165px"><label for="printDate">تاريخ الشيت</label>'+
-      '<input type="date" id="printDate" value="'+esc(view.printDate)+'"></div>'+
-    '<button class="btn btn-gold" id="csvGroupBtn" style="align-self:flex-end">'+I.sheet+' تصدير CSV / Excel</button>'+
+    '<button class="btn btn-gold" id="csvGroupBtn" style="align-self:flex-end">'+I.sheet+' تصدير سجل المجموعة CSV / Excel</button>'+
   '</div>';
   if(!g){
     html+='<div class="empty"><div class="big">لا توجد مجموعة</div></div>';
     return html;
   }
   var studs=studentsOf(g.circle_id);
+  /* كل جلسات المجموعة مرتبة من أول يوم لآخر يوم */
+  var sessions=state.sessions
+    .filter(function(sess){ return sess.circle_id===g.circle_id; })
+    .sort(function(a,b){
+      return a.session_date.localeCompare(b.session_date) ||
+             String(a.created_at||"").localeCompare(String(b.created_at||""));
+    });
+  var dayCount=0, seenDays={};
+  sessions.forEach(function(sess){
+    if(!seenDays[sess.session_date]){ seenDays[sess.session_date]=0; dayCount++; }
+    seenDays[sess.session_date]++;
+  });
   html+='<section class="sheet" aria-label="شيت طباعة مجموعة '+esc(g.name)+'">'+
     '<div class="sheet-head"><h2>سجل حلقة تحفيظ القرآن الكريم</h2>'+
     '<p>'+esc(g.name)+' — الشيخ: '+esc(state.sheikh.name)+'</p></div>'+
-    '<div class="sheet-meta"><span>التاريخ: '+fmtDate(view.printDate)+'</span>'+
+    '<div class="sheet-meta">'+
+    (sessions.length
+      ? '<span>الفترة: من '+fmtDateShort(sessions[0].session_date)+
+        ' إلى '+fmtDateShort(sessions[sessions.length-1].session_date)+'</span>'
+      : '<span>لا جلسات مسجلة بعد</span>')+
     (formatSchedule(g)?'<span>موعد المجموعة: '+esc(formatSchedule(g))+'</span>':"")+
-    '<span>عدد الطلاب: '+studs.length+'</span></div>';
+    '<span>عدد الطلاب: '+studs.length+'</span>'+
+    (sessions.length?'<span>أيام الجلسات: '+dayCount+' • إجمالي التسجيلات: '+sessions.length+'</span>':"")+
+    '</div>';
   if(!studs.length){
     html+='<p style="text-align:center;font-weight:700;color:var(--muted);padding:26px 0">لا يوجد طلاب في هذه المجموعة بعد.</p>';
+  } else if(!sessions.length){
+    html+='<p style="text-align:center;font-weight:700;color:var(--muted);padding:26px 0">لا توجد جلسات مسجلة لهذه المجموعة بعد — سجّل أول جلسة وسيظهر حفظها هنا، ويتراكم الشيت يوماً بعد يوم.</p>';
   } else {
     html+='<table class="sheet-table"><thead><tr>'+
-      '<th style="width:4%">م</th><th style="width:16%">الطالب</th><th style="width:8%">المرحلة</th>'+
-      '<th style="width:17%">الحفظ الجديد</th><th style="width:15%">المراجعة القريبة</th>'+
-      '<th style="width:15%">المراجعة البعيدة</th><th style="width:10%">آخر تسميع</th>'+
-      '<th style="width:15%">المطلوب القادم</th></tr></thead><tbody>';
-    html+=studs.map(function(s,i){
-      var last=lastSession(s.student_id);
-      var a=s.next_assignment||defaultAssignment();
-      var cell=function(tk){
-        var txt=formatAssignment(a[tk]);
-        return txt?esc(txt):"—";
-      };
-      var lastCell="—";
-      if(last){
-        var st=overallStatus(last);
-        var errs=TRACKS.reduce(function(sum,t){return sum+((last.tracks[t.key]||{}).errors||0);},0);
-        lastCell=fmtDateShort(last.session_date)+"<br>"+STATUS[st].label+(errs?"<br>"+errs+" خطأ":"");
+      '<th style="width:4%">م</th><th style="width:15%">الطالب</th><th style="width:8%">المرحلة</th>'+
+      '<th style="width:19%">الحفظ الجديد</th><th style="width:18%">المراجعة القريبة</th>'+
+      '<th style="width:18%">المراجعة البعيدة</th><th style="width:18%">ملاحظات</th></tr></thead><tbody>';
+    var currentDay=null, dayIndex=0;
+    sessions.forEach(function(sess){
+      if(sess.session_date!==currentDay){
+        currentDay=sess.session_date; dayIndex=0;
+        html+='<tr class="day-row"><td colspan="7">'+fmtDate(sess.session_date)+
+          ' — عدد المسجلين: '+seenDays[sess.session_date]+'</td></tr>';
       }
-      return '<tr><td class="c">'+(i+1)+'</td><td><b>'+esc(s.full_name)+'</b></td><td class="c">'+esc(s.stage)+'</td>'+
-        '<td>'+cell("new")+'</td><td>'+cell("near")+'</td><td>'+cell("far")+'</td>'+
-        '<td class="c">'+lastCell+'</td><td>'+esc(nextSummary(s))+'</td></tr>';
-    }).join("");
+      dayIndex++;
+      var st=studentById(sess.student_id);
+      html+='<tr><td class="c">'+dayIndex+'</td>'+
+        '<td><b>'+esc(st?st.full_name:"(طالب محذوف)")+'</b></td>'+
+        '<td class="c">'+esc(st?st.stage:"—")+'</td>'+
+        '<td>'+trackCellHTML(sess.tracks.new)+'</td>'+
+        '<td>'+trackCellHTML(sess.tracks.near)+'</td>'+
+        '<td>'+trackCellHTML(sess.tracks.far)+'</td>'+
+        '<td>'+(sess.notes?esc(sess.notes):"—")+'</td></tr>';
+    });
     html+='</tbody></table>';
+    var recorded={};
+    sessions.forEach(function(sess){ recorded[sess.student_id]=true; });
+    var unrecorded=studs.filter(function(st){ return !recorded[st.student_id]; });
+    if(unrecorded.length){
+      html+='<p class="sheet-unrecorded">طلاب لم تُسجل لهم جلسات بعد: '+
+        unrecorded.map(function(st){ return esc(st.full_name); }).join("، ")+'</p>';
+    }
   }
   html+='<div class="sheet-foot"><span>توقيع الشيخ: ………………………</span><span>ملاحظات: …………………………………………</span></div></section>';
   return html;
@@ -1185,10 +1224,8 @@ function viewPrint(){
 function bindPrint(){
   var sel=document.getElementById("printGroup");
   if(sel) sel.addEventListener("change",function(){ view.printGroupId=sel.value; render(); });
-  var d=document.getElementById("printDate");
-  if(d) d.addEventListener("change",function(){ view.printDate=d.value||todayStr(); render(); });
   var csv=document.getElementById("csvGroupBtn");
-  if(csv) csv.addEventListener("click",function(){ exportStudentsCSV(view.printGroupId); });
+  if(csv) csv.addEventListener("click",function(){ exportSessionsCSV(view.printGroupId); });
 }
 
 /* ---------------- النسخ والتصدير ---------------- */
@@ -1215,7 +1252,7 @@ function bindData(){
     document.getElementById("importFile").click();
   });
   document.getElementById("exportStudents").addEventListener("click",function(){ exportStudentsCSV(null); });
-  document.getElementById("exportSessions").addEventListener("click",exportSessionsCSV);
+  document.getElementById("exportSessions").addEventListener("click",function(){ exportSessionsCSV(null); });
   document.getElementById("exportAnon").addEventListener("click",exportAnonCSV);
 }
 
@@ -1266,7 +1303,7 @@ function bindSettings(){
   document.getElementById("wipeBtn").addEventListener("click",function(){
     openConfirm("مسح كل البيانات؟","سيُحذف الشيخ والمجموعات والطلاب وكل الجلسات من هذا الجهاز، ولا يمكن التراجع. تأكد أن معك نسخة احتياطية JSON إن احتجتها.","نعم، امسح الكل",function(){
       state={sheikh:null,groups:[],students:[],sessions:[],seq:0};
-      view={name:"groups",groupId:null,studentId:null,search:"",stage:"الكل",printGroupId:null,printDate:todayStr()};
+      view={name:"groups",groupId:null,studentId:null,search:"",stage:"الكل",printGroupId:null};
       persist().then(function(){ toast("مُسحت كل البيانات"); render(); });
     });
   });
@@ -1322,8 +1359,18 @@ function openGroupModal(group){
 }
 function openStudentModal(student, groupId){
   var isEdit=!!student;
+  /* عند الإضافة: تُختار مرحلة أغلب طلاب المجموعة افتراضياً (مثل مجموعة الكبار) */
+  var defaultStage="حضانة";
+  if(!isEdit){
+    var stageCounts={};
+    studentsOf(groupId).forEach(function(x){ stageCounts[x.stage]=(stageCounts[x.stage]||0)+1; });
+    STAGES.forEach(function(st){
+      if((stageCounts[st]||0)>(stageCounts[defaultStage]||0)) defaultStage=st;
+    });
+  }
   var stageOpts=STAGES.map(function(st){
-    return '<option value="'+st+'"'+(isEdit&&student.stage===st?" selected":"")+'>'+st+'</option>';
+    var sel=(isEdit?student.stage:defaultStage)===st?" selected":"";
+    return '<option value="'+st+'"'+sel+'>'+st+'</option>';
   }).join("");
   var groupOpts=state.groups.map(function(g){
     var sel=(isEdit?student.circle_id:groupId)===g.circle_id?" selected":"";
@@ -1334,11 +1381,11 @@ function openStudentModal(student, groupId){
     '<form id="studentForm">'+
       '<div class="field"><label for="stName">الاسم الكامل *</label><input id="stName" type="text" required value="'+esc(isEdit?student.full_name:"")+'" placeholder="اسم الطالب ثلاثي"></div>'+
       '<div class="grid2">'+
-        '<div class="field"><label for="stStage">المرحلة الدراسية</label><select id="stStage">'+stageOpts+'</select></div>'+
+        '<div class="field"><label for="stStage">العمر / المرحلة الدراسية</label><select id="stStage">'+stageOpts+'</select></div>'+
         '<div class="field"><label for="stGroup">المجموعة</label><select id="stGroup">'+groupOpts+'</select></div>'+
       '</div>'+
       '<div class="grid2">'+
-        '<div class="field"><label for="stPhone">رقم هاتف ولي الأمر</label><input id="stPhone" type="tel" inputmode="tel" value="'+esc(isEdit?student.guardian_phone||"":"")+'" placeholder="01xxxxxxxxx"></div>'+
+        '<div class="field"><label for="stPhone">رقم الهاتف / هاتف ولي الأمر</label><input id="stPhone" type="tel" inputmode="tel" value="'+esc(isEdit?student.guardian_phone||"":"")+'" placeholder="01xxxxxxxxx"></div>'+
         '<div class="field"><label for="stAddress">العنوان</label><input id="stAddress" type="text" value="'+esc(isEdit?student.address||"":"")+'" placeholder="الحي / القرية / المدينة"></div>'+
       '</div>'+
       '<div class="modal-actions"><button type="button" class="btn btn-ghost" id="stCancel">إلغاء</button>'+
@@ -1428,7 +1475,7 @@ function importJSON(file){
         "نعم، استورد",function(){
           state={sheikh:data.sheikh,groups:data.groups,students:data.students,sessions:data.sessions,seq:data.seq||data.students.length};
           normalizeStateData();
-          view={name:"groups",groupId:null,studentId:null,search:"",stage:"الكل",printGroupId:null,printDate:todayStr()};
+          view={name:"groups",groupId:null,studentId:null,search:"",stage:"الكل",printGroupId:null};
           persist().then(function(){ toast("استُوردت النسخة الاحتياطية بنجاح"); render(); });
         });
     }catch(e){ toast("تعذّرت قراءة الملف — تأكد أنه ملف JSON من الدفتر"); }
@@ -1436,7 +1483,7 @@ function importJSON(file){
   reader.readAsText(file);
 }
 function exportStudentsCSV(onlyGroupId){
-  var rows=[["كود الطالب","اسم الطالب","المرحلة الدراسية","المجموعة","موعد المجموعة","هاتف ولي الأمر","العنوان",
+  var rows=[["كود الطالب","اسم الطالب","العمر / المرحلة الدراسية","المجموعة","موعد المجموعة","رقم الهاتف / هاتف ولي الأمر","العنوان",
     "الحفظ الجديد (من)","الحفظ الجديد (إلى)","المراجعة القريبة (من)","المراجعة القريبة (إلى)",
     "المراجعة البعيدة (من)","المراجعة البعيدة (إلى)","آخر تسميع","حالة آخر تسميع"]];
   state.students
@@ -1458,13 +1505,14 @@ function trackCells(sess,key){
   var t=sess.tracks[key]||{};
   return [assignmentFromText(t),assignmentToText(t),t.status?STATUS[t.status].label:"",t.errors||0,t.note||""];
 }
-function exportSessionsCSV(){
-  var rows=[["التاريخ","اسم الطالب","المرحلة الدراسية","المجموعة",
+function exportSessionsCSV(onlyGroupId){
+  var rows=[["التاريخ","اسم الطالب","العمر / المرحلة الدراسية","المجموعة",
     "الحفظ الجديد (من)","الحفظ الجديد (إلى)","حالة الحفظ","أخطاء الحفظ","ملاحظة الحفظ",
     "المراجعة القريبة (من)","المراجعة القريبة (إلى)","حالة القريبة","أخطاء القريبة","ملاحظة القريبة",
     "المراجعة البعيدة (من)","المراجعة البعيدة (إلى)","حالة البعيدة","أخطاء البعيدة","ملاحظة البعيدة",
     "ملاحظات الجلسة"]];
   state.sessions.slice()
+    .filter(function(sess){ return !onlyGroupId || sess.circle_id===onlyGroupId; })
     .sort(function(a,b){ return a.session_date.localeCompare(b.session_date); })
     .forEach(function(sess){
       var s=studentById(sess.student_id), g=groupById(sess.circle_id);
