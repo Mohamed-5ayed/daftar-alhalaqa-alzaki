@@ -832,10 +832,216 @@ var I={
   sheet:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>'
 };
 
-/* ---------------- التنقل ---------------- */
+/* ---------------- التنقل وسجل الرجوع ----------------
+   كل شاشة (مجموعات، طلاب، كارت طالب، شيت، نسخ، إعدادات) وكل نافذة
+   منبثقة وشاشة التثبيت تُسجَّل خطوة في سجل المتصفح بـ pushState،
+   فيرجع زر رجوع الهاتف خطوة واحدة داخل التطبيق بدل الخروج منه،
+   ولا يخرج إلا من الشاشة الرئيسية (أول خطوة في السجل). */
+var navGeneration=0;          /* يتغيّر بعد المسح/الاستيراد فتبطل الخطوات القديمة */
+var entriesByIndex={};        /* رقم الخطوة -> بياناتها */
+var currentEntry=null;
+var currentIndex=0;
+var currentModalId=null;
+var modalRenderers={};        /* معرّف النافذة -> دالة إعادة فتحها عند الرجوع إليها */
+var applyingEntry=false;      /* أثناء تطبيق خطوة من السجل: لا تسجيل جديد */
+var applyingModalId=null;
+var pendingPops=null;         /* إغلاق برمجي ينتظر حدث popstate */
+
+function snapshotView(){
+  return {name:view.name, groupId:view.groupId, studentId:view.studentId,
+          printGroupId:view.printGroupId, search:view.search, stage:view.stage};
+}
+function sameView(a,b){
+  return a && b && a.name===b.name && a.groupId===b.groupId &&
+    a.studentId===b.studentId && a.printGroupId===b.printGroupId;
+}
+function cleanURL(){
+  try{
+    var url=new URL(window.location.href);
+    url.searchParams.delete("install");
+    return url.pathname+url.search+url.hash;
+  }catch(e){ return window.location.pathname; }
+}
+function writeHistory(entry, replace){
+  try{
+    var st={daftar:entry.id, index:entry.index};
+    if(replace) window.history.replaceState(st,"",cleanURL());
+    else window.history.pushState(st,"",cleanURL());
+  }catch(e){ /* بيئة تحظر السجل: يبقى التتبع الداخلي فقط ولا يتعطل التطبيق */ }
+}
+function makeEntry(index, overlay){
+  overlay=overlay||{};
+  return {id:uid("nav"), index:index, gen:navGeneration, view:snapshotView(),
+          modalId:overlay.modalId||null, install:!!overlay.install,
+          installSteps:!!overlay.installSteps};
+}
+function pushEntry(overlay){
+  Object.keys(entriesByIndex).forEach(function(k){
+    if(parseInt(k,10)>currentIndex) delete entriesByIndex[k];
+  });
+  var entry=makeEntry(currentIndex+1, overlay);
+  entriesByIndex[entry.index]=entry;
+  currentEntry=entry; currentIndex=entry.index;
+  writeHistory(entry,false);
+  return entry;
+}
+function initHistory(){
+  var idx=0;
+  try{
+    if(window.history.state && window.history.state.daftar &&
+       typeof window.history.state.index==="number") idx=window.history.state.index;
+    if("scrollRestoration" in window.history) window.history.scrollRestoration="manual";
+  }catch(e){}
+  var entry=makeEntry(idx,{});
+  entriesByIndex[idx]=entry;
+  currentEntry=entry; currentIndex=idx;
+  writeHistory(entry,true);
+  window.addEventListener("popstate",onPopState);
+}
+function modalIsOpen(){ return !!document.getElementById("modalBack"); }
+function installIsOpen(){ return !!document.querySelector(".install-overlay"); }
+function clearModalDom(){ document.getElementById("modalRoot").innerHTML=""; currentModalId=null; }
+function clearInstallDom(){ document.getElementById("installRoot").innerHTML=""; }
+
+/* تصحيح شاشة لم تعد صالحة (طالب/مجموعة محذوفة أو بيانات مُسحت) */
+function validatedView(v){
+  var out={name:v.name, groupId:v.groupId, studentId:v.studentId,
+           printGroupId:v.printGroupId, search:v.search||"", stage:v.stage||"الكل"};
+  if(!state.sheikh){ out.name="groups"; return out; }
+  if(out.name==="students" && !groupById(out.groupId)) out.name="groups";
+  if(out.name==="session" && !studentById(out.studentId)){
+    out.name=(out.groupId && groupById(out.groupId)) ? "students" : "groups";
+  }
+  return out;
+}
+function applyEntry(entry, suppressOverlay){
+  currentEntry=entry; currentIndex=entry.index;
+  if(entry.gen!==navGeneration){
+    /* خطوة من قبل مسح/استيراد البيانات: تُعرض الشاشة الرئيسية بدلها */
+    entry.gen=navGeneration;
+    entry.view={name:"groups",groupId:null,studentId:null,printGroupId:null,search:"",stage:"الكل"};
+    entry.modalId=null; entry.install=false;
+    writeHistory(entry,true);
+  }
+  entry.view=validatedView(entry.view);
+  var viewChanged=!sameView(snapshotView(),entry.view) ||
+    view.search!==entry.view.search || view.stage!==entry.view.stage;
+  view={name:entry.view.name, groupId:entry.view.groupId, studentId:entry.view.studentId,
+        printGroupId:entry.view.printGroupId, search:entry.view.search, stage:entry.view.stage};
+  applyingEntry=true;
+  try{
+    if(!suppressOverlay && entry.install && !installIsOpen()){
+      openInstallSheet(entry.installSteps);
+    }else if(!entry.install && installIsOpen()){
+      clearInstallDom();
+    }
+    if(!suppressOverlay && entry.modalId && currentModalId!==entry.modalId){
+      var reopen=modalRenderers[entry.modalId];
+      if(reopen){ applyingModalId=entry.modalId; reopen(); applyingModalId=null; }
+      else clearModalDom();
+    }else if(!entry.modalId && modalIsOpen()){
+      clearModalDom();
+    }
+    if(suppressOverlay){ if(modalIsOpen()) clearModalDom(); if(installIsOpen()) clearInstallDom(); }
+  }finally{ applyingEntry=false; applyingModalId=null; }
+  if(viewChanged){ render(); window.scrollTo({top:0}); }
+}
+function onPopState(e){
+  var st=e.state, entry=null;
+  if(st && st.daftar){
+    Object.keys(entriesByIndex).forEach(function(k){
+      if(entriesByIndex[k].id===st.daftar) entry=entriesByIndex[k];
+    });
+    if(!entry){
+      /* خطوة من جلسة سابقة (بعد تحديث الصفحة): الشاشة الرئيسية بدلها */
+      entry=makeEntry(typeof st.index==="number"?st.index:0,{});
+      entry.view={name:"groups",groupId:null,studentId:null,printGroupId:null,search:"",stage:"الكل"};
+      entriesByIndex[entry.index]=entry;
+      writeHistory(entry,true);
+    }
+  }else{
+    entry=entriesByIndex[0]||makeEntry(0,{});
+    entriesByIndex[entry.index]=entry;
+  }
+  if(pendingPops){
+    pendingPops.remaining--;
+    currentEntry=entry; currentIndex=entry.index;
+    if(pendingPops.remaining>0 && currentIndex>0){
+      armPendingTimer();
+      try{ window.history.back(); }catch(err){ finishPendingPops(entry); }
+      return;
+    }
+    finishPendingPops(entry);
+    return;
+  }
+  applyEntry(entry,false);
+}
+function armPendingTimer(){
+  /* شبكة أمان: إن لم يصل حدث الرجوع (بيئة تحظر السجل) نكمل يدوياً */
+  if(!pendingPops) return;
+  if(pendingPops.timer) clearTimeout(pendingPops.timer);
+  pendingPops.timer=setTimeout(function(){
+    if(!pendingPops) return;
+    var target=entriesByIndex[Math.max(0,currentIndex-pendingPops.remaining)]||currentEntry;
+    finishPendingPops(target);
+  },600);
+}
+function finishPendingPops(entry){
+  var pending=pendingPops; pendingPops=null;
+  if(pending && pending.timer) clearTimeout(pending.timer);
+  applyEntry(entry, !!(pending && pending.suppressOverlay));
+  if(pending && typeof pending.callback==="function") pending.callback();
+}
+/* الرجوع عدداً من الخطوات برمجياً (إغلاق نافذة، حفظ جلسة...) ثم تنفيذ ما بعدها */
+function unwindEntries(count, callback, suppressOverlay){
+  count=Math.min(count,currentIndex);
+  if(count<=0){
+    if(modalIsOpen()) clearModalDom();
+    if(installIsOpen()) clearInstallDom();
+    if(typeof callback==="function") callback();
+    return;
+  }
+  pendingPops={remaining:count, callback:callback, suppressOverlay:!!suppressOverlay, timer:null};
+  armPendingTimer();
+  try{ window.history.back(); }
+  catch(e){
+    var target=entriesByIndex[Math.max(0,currentIndex-count)]||currentEntry;
+    finishPendingPops(target);
+  }
+}
+/* الرجوع إلى أقرب شاشة سابقة مطابقة، أو استبدال الحالية إن لم توجد */
+function unwindToView(predicate, fallback, callback){
+  for(var i=currentIndex-1;i>=0;i--){
+    var entry=entriesByIndex[i];
+    if(entry && entry.gen===navGeneration && !entry.modalId && !entry.install &&
+       predicate(entry.view)){
+      unwindEntries(currentIndex-i, callback||function(){ render(); });
+      return;
+    }
+  }
+  view={name:fallback.name, groupId:fallback.groupId||null,
+        studentId:fallback.studentId||null, printGroupId:fallback.printGroupId||null,
+        search:"", stage:"الكل"};
+  if(modalIsOpen()) clearModalDom();
+  if(installIsOpen()) clearInstallDom();
+  if(currentEntry){
+    currentEntry.view=snapshotView(); currentEntry.modalId=null; currentEntry.install=false;
+    writeHistory(currentEntry,true);
+  }
+  render(); window.scrollTo({top:0});
+  if(typeof callback==="function") callback();
+}
 function go(name, opts){
-  view.name=name;
-  if(opts) Object.keys(opts).forEach(function(k){ view[k]=opts[k]; });
+  var target=snapshotView(); target.name=name;
+  if(opts) Object.keys(opts).forEach(function(k){ target[k]=opts[k]; });
+  if(currentEntry && !currentEntry.modalId && !currentEntry.install &&
+     sameView(currentEntry.view,target)){
+    view=target; render(); return;   /* نفس الشاشة: لا خطوة مكررة في السجل */
+  }
+  if(modalIsOpen()) clearModalDom();
+  if(installIsOpen()) clearInstallDom();
+  view=target;
+  pushEntry({});
   render();
   window.scrollTo({top:0,behavior:"smooth"});
 }
@@ -1016,7 +1222,9 @@ function viewStudents(){
 }
 function bindStudents(){
   var g=groupById(view.groupId);
-  document.getElementById("backGroups").addEventListener("click",function(){ go("groups"); });
+  document.getElementById("backGroups").addEventListener("click",function(){
+    unwindToView(function(v){ return v.name==="groups"; }, {name:"groups"});
+  });
   var add=function(){ openStudentModal(null, view.groupId); };
   var b=document.getElementById("addStudentBtn"); if(b) b.addEventListener("click",add);
   var b2=document.getElementById("addStudentBtn2"); if(b2) b2.addEventListener("click",add);
@@ -1027,13 +1235,15 @@ function bindStudents(){
   var search=document.getElementById("studentSearch");
   search.addEventListener("input",function(){
     view.search=search.value;
+    if(currentEntry) currentEntry.view.search=view.search;
     var pos=search.selectionStart;
     render();
     var s2=document.getElementById("studentSearch");
     s2.focus(); try{ s2.setSelectionRange(pos,pos); }catch(e){}
   });
   document.querySelectorAll("[data-stage]").forEach(function(btn){
-    btn.addEventListener("click",function(){ view.stage=btn.getAttribute("data-stage"); render(); });
+    btn.addEventListener("click",function(){ view.stage=btn.getAttribute("data-stage");
+      if(currentEntry) currentEntry.view.stage=view.stage; render(); });
   });
   document.querySelectorAll("[data-student]").forEach(function(el){
     el.addEventListener("click",function(){ go("session",{studentId:el.getAttribute("data-student")}); });
@@ -1114,7 +1324,8 @@ function viewSession(){
 function bindSession(){
   var s=studentById(view.studentId);
   document.getElementById("backStudents").addEventListener("click",function(){
-    go("students",{groupId:s.circle_id});
+    unwindToView(function(v){ return v.name==="students" && v.groupId===s.circle_id; },
+      {name:"students",groupId:s.circle_id});
   });
   document.getElementById("editStudent").addEventListener("click",function(){
     openStudentModal(s, s.circle_id);
@@ -1167,7 +1378,9 @@ function bindSession(){
     s.updated_at=nowISO();
     persist().then(function(){
       toast("حُفظت جلسة "+s.full_name+" وتحدّث المطلوب القادم");
-      go("students",{groupId:s.circle_id});
+      /* الرجوع لقائمة الطلاب نفسها بدل تكديس نسخة جديدة منها في السجل */
+      unwindToView(function(v){ return v.name==="students" && v.groupId===s.circle_id; },
+        {name:"students",groupId:s.circle_id});
     });
   });
 }
@@ -1266,7 +1479,9 @@ function viewPrint(){
 }
 function bindPrint(){
   var sel=document.getElementById("printGroup");
-  if(sel) sel.addEventListener("change",function(){ view.printGroupId=sel.value; render(); });
+  if(sel) sel.addEventListener("change",function(){
+    view.printGroupId=sel.value; pushEntry({}); render();
+  });
   var csv=document.getElementById("csvGroupBtn");
   if(csv) csv.addEventListener("click",function(){ exportSessionsCSV(view.printGroupId); });
 }
@@ -1352,14 +1567,38 @@ function bindSettings(){
     openConfirm("مسح كل البيانات؟","سيُحذف الشيخ والمجموعات والطلاب وكل الجلسات من هذا الجهاز، ولا يمكن التراجع. تأكد أن معك نسخة احتياطية JSON إن احتجتها.","نعم، امسح الكل",function(){
       state={sheikh:null,groups:[],students:[],sessions:[],seq:0};
       view={name:"groups",groupId:null,studentId:null,search:"",stage:"الكل",printGroupId:null};
-      persist().then(function(){ toast("مُسحت كل البيانات"); render(); });
+      navGeneration++;
+      persist().then(function(){
+        toast("مُسحت كل البيانات");
+        /* العودة لأول خطوة في السجل حتى يخرج زر الرجوع من شاشة الإعداد */
+        if(currentIndex>0) unwindEntries(currentIndex,function(){ render(); });
+        else render();
+      });
     });
   });
 }
 
 /* ---------------- النوافذ المنبثقة ---------------- */
-function closeModal(){ document.getElementById("modalRoot").innerHTML=""; }
-function openModal(html){
+var studentFormRestore=null;
+/* إغلاق النافذة = رجوع خطوة في السجل، فيبقى زر رجوع الهاتف متسقاً معها */
+function closeModal(callback, suppressOverlay){
+  if(currentEntry && currentEntry.modalId){
+    unwindEntries(1, typeof callback==="function"?callback:null, suppressOverlay);
+  }else{
+    clearModalDom();
+    if(typeof callback==="function") callback();
+  }
+}
+function openModal(html, reopen){
+  var modalId;
+  if(applyingEntry && applyingModalId){
+    modalId=applyingModalId;              /* إعادة فتح عند الرجوع: بلا خطوة جديدة */
+  }else{
+    modalId=uid("modal");
+    pushEntry({modalId:modalId});
+  }
+  modalRenderers[modalId]=reopen||null;
+  currentModalId=modalId;
   var root=document.getElementById("modalRoot");
   root.innerHTML='<div class="modal-back" id="modalBack"><div class="modal" role="dialog" aria-modal="true">'+html+'</div></div>';
   document.getElementById("modalBack").addEventListener("click",function(e){
@@ -1369,9 +1608,13 @@ function openModal(html){
 function openConfirm(title,body,okLabel,onOk){
   openModal('<h3>'+esc(title)+'</h3><p class="m-sub">'+esc(body)+'</p>'+
     '<div class="modal-actions"><button class="btn btn-ghost" id="cfCancel">إلغاء</button>'+
-    '<button class="btn btn-danger" id="cfOk">'+esc(okLabel)+'</button></div>');
-  document.getElementById("cfCancel").addEventListener("click",closeModal);
-  document.getElementById("cfOk").addEventListener("click",function(){ closeModal(); onOk(); });
+    '<button class="btn btn-danger" id="cfOk">'+esc(okLabel)+'</button></div>',
+    function(){ openConfirm(title,body,okLabel,onOk); });
+  document.getElementById("cfCancel").addEventListener("click",function(){ closeModal(); });
+  document.getElementById("cfOk").addEventListener("click",function(){
+    /* إغلاق التأكيد أولاً ثم التنفيذ، حتى لا تتكدس خطوات فوق بعضها */
+    closeModal(function(){ onOk(); }, true);
+  });
 }
 function openGroupModal(group){
   var isEdit=!!group;
@@ -1380,8 +1623,9 @@ function openGroupModal(group){
     '<input id="groupName" type="text" required value="'+esc(isEdit?group.name:"")+'" placeholder="مثال: مجموعة العصر — إعدادي"></div>'+
     dayPickerHTML(isEdit?group.schedule_days:[], isEdit?group.schedule_time:"", "groupTime")+
     '<div class="modal-actions"><button type="button" class="btn btn-ghost" id="gCancel">إلغاء</button>'+
-    '<button type="submit" class="btn btn-primary">'+(isEdit?"حفظ التعديل":"إنشاء المجموعة")+'</button></div></form>');
-  document.getElementById("gCancel").addEventListener("click",closeModal);
+    '<button type="submit" class="btn btn-primary">'+(isEdit?"حفظ التعديل":"إنشاء المجموعة")+'</button></div></form>',
+    function(){ openGroupModal(group); });
+  document.getElementById("gCancel").addEventListener("click",function(){ closeModal(); });
   bindDayPicker(document.getElementById("groupForm"));
   setTimeout(function(){ document.getElementById("groupName").focus(); },60);
   document.getElementById("groupForm").addEventListener("submit",function(e){
@@ -1393,14 +1637,15 @@ function openGroupModal(group){
     if(isEdit){
       group.name=name; group.schedule_days=days; group.schedule_time=time;
       group.updated_at=nowISO();
-      persist().then(function(){ closeModal(); toast("حُفظت المجموعة وموعدها: "+formatSchedule(group)); render(); });
+      persist().then(function(){ toast("حُفظت المجموعة وموعدها: "+formatSchedule(group));
+        closeModal(function(){ render(); }); });
     } else {
       var g=Object.assign({},baseRecord(null),{circle_id:uid("circle"),name:name,
         schedule_days:days,schedule_time:time,created_at:nowISO()});
       state.groups.push(g);
       persist().then(function(){
-        closeModal(); toast("أُنشئت مجموعة «"+name+"» — "+formatSchedule(g));
-        go("students",{groupId:g.circle_id,search:"",stage:"الكل"});
+        toast("أُنشئت مجموعة «"+name+"» — "+formatSchedule(g));
+        closeModal(function(){ go("students",{groupId:g.circle_id,search:"",stage:"الكل"}); });
       });
     }
   });
@@ -1439,15 +1684,36 @@ function openStudentModal(student, groupId){
       '<div class="modal-actions"><button type="button" class="btn btn-ghost" id="stCancel">إلغاء</button>'+
       '<button type="submit" class="btn btn-primary">'+(isEdit?"حفظ التعديل":"إضافة الطالب")+'</button></div>'+
       (isEdit?'<button type="button" class="btn btn-danger btn-block" id="stDelete">حذف الطالب وسجل جلساته</button>':"")+
-    '</form>');
-  document.getElementById("stCancel").addEventListener("click",closeModal);
+    '</form>',
+    function(){ openStudentModal(student, groupId); });
+  document.getElementById("stCancel").addEventListener("click",function(){ closeModal(); });
+  /* استعادة ما كُتب قبل نافذة تأكيد الحذف إن رجع المستخدم منها */
+  if(isEdit && studentFormRestore){
+    document.getElementById("stName").value=studentFormRestore.name;
+    document.getElementById("stStage").value=studentFormRestore.stage;
+    document.getElementById("stGroup").value=studentFormRestore.group;
+    document.getElementById("stPhone").value=studentFormRestore.phone;
+    document.getElementById("stAddress").value=studentFormRestore.address;
+    studentFormRestore=null;
+  }
   setTimeout(function(){ document.getElementById("stName").focus(); },60);
   if(isEdit){
     document.getElementById("stDelete").addEventListener("click",function(){
+      studentFormRestore={
+        name:document.getElementById("stName").value,
+        stage:document.getElementById("stStage").value,
+        group:document.getElementById("stGroup").value,
+        phone:document.getElementById("stPhone").value,
+        address:document.getElementById("stAddress").value
+      };
       openConfirm("حذف "+student.full_name+"؟","سيُحذف الطالب وكل جلساته نهائياً من هذا الجهاز.","نعم، احذف",function(){
         state.students=state.students.filter(function(s){return s.student_id!==student.student_id;});
         state.sessions=state.sessions.filter(function(s){return s.student_id!==student.student_id;});
-        persist().then(function(){ toast("حُذف الطالب"); go("students",{groupId:groupId}); });
+        persist().then(function(){
+          toast("حُذف الطالب");
+          unwindToView(function(v){ return v.name==="students" && v.groupId===groupId; },
+            {name:"students",groupId:groupId});
+        });
       });
     });
   }
@@ -1464,7 +1730,8 @@ function openStudentModal(student, groupId){
     };
     if(isEdit){
       Object.assign(student,data); delete student.is_active; student.updated_at=nowISO();
-      persist().then(function(){ closeModal(); toast("حُفظت بيانات "+name); render(); });
+      persist().then(function(){ toast("حُفظت بيانات "+name);
+        closeModal(function(){ render(); }); });
     } else {
       state.seq=(state.seq||0)+1;
       var st=Object.assign({
@@ -1476,8 +1743,9 @@ function openStudentModal(student, groupId){
       st.circle_id=gid;
       state.students.push(st);
       persist().then(function(){
-        closeModal(); toast("أُضيف "+name+" إلى المجموعة");
-        go("students",{groupId:gid});
+        toast("أُضيف "+name+" إلى المجموعة");
+        if(gid===view.groupId) closeModal(function(){ render(); });
+        else closeModal(function(){ go("students",{groupId:gid,search:"",stage:"الكل"}); });
       });
     }
   });
@@ -1523,8 +1791,18 @@ function importJSON(file){
         "نعم، استورد",function(){
           state={sheikh:data.sheikh,groups:data.groups,students:data.students,sessions:data.sessions,seq:data.seq||data.students.length};
           normalizeStateData();
+          navGeneration++;
+          if(currentEntry){ currentEntry.gen=navGeneration; }
           view={name:"groups",groupId:null,studentId:null,search:"",stage:"الكل",printGroupId:null};
-          persist().then(function(){ toast("استُوردت النسخة الاحتياطية بنجاح"); render(); });
+          persist().then(function(){
+            toast("استُوردت النسخة الاحتياطية بنجاح");
+            if(currentEntry){
+              currentEntry.view=snapshotView();
+              currentEntry.modalId=null; currentEntry.install=false;
+              writeHistory(currentEntry,true);
+            }
+            render();
+          });
         });
     }catch(e){ toast("تعذّرت قراءة الملف — تأكد أنه ملف JSON من الدفتر"); }
   };
@@ -1654,19 +1932,21 @@ function refreshInstallUI(){
   if(mainBtn && deferredInstallPrompt) mainBtn.classList.remove("hidden");
 }
 function cleanInstallParam(){
-  try{
-    var url=new URL(window.location.href);
-    if(url.searchParams.has("install")){
-      url.searchParams.delete("install");
-      window.history.replaceState(null,"",url.toString());
-    }
-  }catch(e){}
+  /* تنظيف ?install=1 من الرابط مع الحفاظ على خطوة السجل الحالية */
+  if(currentEntry) writeHistory(currentEntry,true);
 }
-function closeInstallSheet(){
-  document.getElementById("installRoot").innerHTML="";
-  cleanInstallParam();
+function closeInstallSheet(callback){
+  if(currentEntry && currentEntry.install){
+    unwindEntries(1, typeof callback==="function"?callback:null);
+  }else{
+    clearInstallDom();
+    cleanInstallParam();
+    if(typeof callback==="function") callback();
+  }
 }
 function openInstallSheet(showSteps){
+  if(installIsOpen()){ if(showSteps) showInstallSteps(); return; }
+  if(!applyingEntry) pushEntry({install:true, installSteps:!!showSteps});
   var root=document.getElementById("installRoot");
   root.innerHTML=
     '<div class="install-overlay no-print" role="dialog" aria-modal="true" aria-label="تثبيت دفتر الحلقة الذكي">'+
@@ -1681,12 +1961,13 @@ function openInstallSheet(showSteps){
       '</div>'+
     '</div>';
   document.getElementById("installMainBtn").addEventListener("click",handleInstallClick);
-  document.getElementById("installDismiss").addEventListener("click",closeInstallSheet);
+  document.getElementById("installDismiss").addEventListener("click",function(){ closeInstallSheet(); });
   refreshInstallUI();
 }
 function showInstallSteps(){
   var box=document.getElementById("installStepsBox");
   if(!box){ openInstallSheet(true); return; }
+  if(currentEntry && currentEntry.install) currentEntry.installSteps=true;
   box.innerHTML=installStepsHTML();
   var mainBtn=document.getElementById("installMainBtn");
   if(mainBtn && !deferredInstallPrompt) mainBtn.classList.add("hidden");
@@ -1742,6 +2023,7 @@ function initInstall(){
 }
 
 /* ---------------- بدء التشغيل ---------------- */
+initHistory();
 initInstall();
 document.getElementById("importFile").addEventListener("change",function(e){
   if(e.target.files && e.target.files[0]) importJSON(e.target.files[0]);
