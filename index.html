@@ -538,6 +538,8 @@ var Repository={
 };
 
 /* ---------------- الحالة ---------------- */
+/* رقم إصدار التطبيق — يُحدَّث مع كل تحديث ويظهر في شاشة الإعدادات */
+var APP_VERSION="1.1.0";
 var state={ sheikh:null, groups:[], students:[], sessions:[], seq:0 };
 var view={ name:"groups", groupId:null, studentId:null, search:"", stage:"الكل", printGroupId:null };
 
@@ -1519,6 +1521,11 @@ function viewSettings(){
   var sh=state.sheikh;
   return ''+
   '<div class="section-head"><h2>الإعدادات والتثبيت على الهاتف</h2></div>'+
+  '<section class="card" style="margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">'+
+    '<div><p style="font-size:21px;font-weight:800;color:var(--green-900);margin:0">إصدار التطبيق: <span dir="ltr">'+APP_VERSION+'</span></p>'+
+    '<p style="color:var(--muted);font-weight:600;margin:4px 0 0">النسخة الحالية التي تعمل على هذا الجهاز</p></div>'+
+    '<span dir="ltr" style="background:var(--green-50);color:var(--green-800);border:1px solid var(--green-100);border-radius:999px;padding:7px 16px;font-size:17px;font-weight:800;letter-spacing:.5px">v'+APP_VERSION+'</span>'+
+  '</section>'+
   '<section class="card" style="margin-bottom:16px"><h3 style="font-size:23px;margin-bottom:13px">بيانات الشيخ</h3>'+
     '<form id="sheikhForm" style="display:flex;flex-direction:column;gap:13px">'+
       '<div class="grid2">'+
